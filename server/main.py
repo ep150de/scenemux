@@ -1017,8 +1017,9 @@ async def configure_session(request: dict):
             raise HTTPException(
                 status_code=400,
                 detail=(
-                    "ncnn_vulkan video host selected but h3-ncnn-vulkan was not found. "
-                    "Set H3_NCNN_BINARY (and H3_NCNN_MODEL_DIR) — see docs/ENGINES.md"
+                    "ncnn_vulkan video host selected but neither H3_NCNN_REMOTE_URL "
+                    "nor H3_NCNN_BINARY is set — see docs/ENGINES.md "
+                    "(run scripts/h3_ncnn_gateway.py on the Vulkan box)"
                 ),
             )
         if lanes["pipeline_stills"] == "ncnn_vulkan" and not h3image_ncnn.configured():

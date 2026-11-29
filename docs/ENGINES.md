@@ -34,6 +34,32 @@ Companion stills: [nihui/h3image-ncnn-vulkan](https://github.com/nihui/h3image-n
 
 ### Install
 
+**Typical SceneMux layout:** API on one machine, Vulkan GPU on another (e.g. Arc Pro B70 at `192.168.4.23`). Run the binary **on the GPU box** and point SceneMux at the LAN gateway.
+
+On the **Windows B70 host**:
+
+```powershell
+# from a SceneMux checkout, or download the script alone
+powershell -ExecutionPolicy Bypass -File scripts\setup_h3_ncnn_windows.ps1
+# then hf download nihui-szyl/h3-ncnn … into models\h3 (see script output)
+$env:H3_NCNN_BINARY = "$env:USERPROFILE\h3-ncnn-vulkan\h3-ncnn-vulkan.exe"
+$env:H3_NCNN_MODEL_DIR = "$env:USERPROFILE\h3-ncnn-vulkan\models\h3"
+$env:H3_WEIGHT_TMPDIR = "$env:TEMP\h3-weight-stream"
+python h3_ncnn_gateway.py --listen 0.0.0.0 --port 8199
+```
+
+Allow **TCP 8199** through Windows Firewall. Comfy can keep using 8188 — the two do not share a queue.
+
+On the **SceneMux API host** (Linux/ChromeOS/etc.):
+
+```bash
+export H3_NCNN_REMOTE_URL=http://192.168.4.23:8199
+# optional size/quality knobs still apply on the client and are forwarded
+export H3_NCNN_WIDTH=832 H3_NCNN_HEIGHT=480 H3_NCNN_STEPS=17
+```
+
+Or install the binary next to the API (same machine as the GPU) and set `H3_NCNN_BINARY` + `H3_NCNN_MODEL_DIR` instead of `H3_NCNN_REMOTE_URL`.
+
 1. Download the latest release ZIP for your OS from [h3-ncnn-vulkan/releases](https://github.com/nihui/h3-ncnn-vulkan/releases) (and optionally [h3image-ncnn-vulkan/releases](https://github.com/nihui/h3image-ncnn-vulkan/releases)).
 2. Fetch models from Hugging Face (`nihui-szyl/h3-ncnn`, ~128 GB for T2VA; add Ref2VA/FL2VA packs as needed — full tree ~206 GB). Image stills: `nihui-szyl/h3-image-ncnn` (~94 GB).
 3. Point SceneMux at the binary and model dir:

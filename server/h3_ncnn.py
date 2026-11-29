@@ -11,6 +11,7 @@ Models: https://huggingface.co/nihui-szyl/h3-ncnn
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import shutil
@@ -90,8 +91,14 @@ def default_model_dir() -> Optional[Path]:
     return None
 
 
+def remote_url() -> str:
+    """Optional LAN gateway on the Vulkan box (``H3_NCNN_REMOTE_URL``)."""
+    return _env("H3_NCNN_REMOTE_URL").rstrip("/")
+
+
 def configured() -> bool:
-    return default_binary() is not None
+    """True when a local binary or a remote gateway URL is configured."""
+    return bool(remote_url()) or default_binary() is not None
 
 
 def _h3_align_frames(num_frames: int) -> int:
@@ -156,22 +163,25 @@ class H3NcnnError(RuntimeError):
 
 
 class H3NcnnVulkanClient:
-    """Async wrapper around the ``h3-ncnn-vulkan`` CLI."""
+    """Async wrapper around the ``h3-ncnn-vulkan`` CLI or a LAN gateway."""
 
     def __init__(
         self,
         binary: Optional[str | Path] = None,
         model_dir: Optional[str | Path] = None,
         gpu: Optional[int] = None,
+        remote: Optional[str] = None,
     ):
+        self.remote = (remote or remote_url()).rstrip("/")
         bin_path = Path(binary).expanduser() if binary else default_binary()
-        if bin_path is None:
+        if not self.remote and bin_path is None:
             raise H3NcnnError(
-                "h3-ncnn-vulkan binary not found — set H3_NCNN_BINARY or install "
-                "from https://github.com/nihui/h3-ncnn-vulkan/releases",
+                "h3-ncnn-vulkan not configured — set H3_NCNN_REMOTE_URL "
+                "(LAN gateway on the Vulkan box) or H3_NCNN_BINARY. "
+                "Releases: https://github.com/nihui/h3-ncnn-vulkan/releases",
                 code="config",
             )
-        if not bin_path.is_file():
+        if not self.remote and bin_path is not None and not bin_path.is_file():
             raise H3NcnnError(f"H3_NCNN_BINARY is not a file: {bin_path}", code="config")
         self.binary = bin_path
         md = Path(model_dir).expanduser() if model_dir else default_model_dir()
@@ -194,6 +204,8 @@ class H3NcnnVulkanClient:
         self.height = _snap32(_env_int("H3_NCNN_HEIGHT", 480))
 
     async def health(self) -> Dict[str, Any]:
+        if self.remote:
+            return await self._remote_health()
         models = probe_models(self.model_dir)
         help_ok = False
         help_err: Optional[str] = None
@@ -229,8 +241,9 @@ class H3NcnnVulkanClient:
         return {
             "status": "up" if ready else ("partial" if help_ok else "down"),
             "ready": ready,
-            "binary": str(self.binary),
+            "binary": str(self.binary) if self.binary else None,
             "model_dir": str(self.model_dir) if self.model_dir else None,
+            "remote": None,
             "gpu": self.gpu,
             "workflows": {
                 "t2va": models.get("t2va"),
@@ -247,6 +260,39 @@ class H3NcnnVulkanClient:
             "note": note,
             "error": help_err,
         }
+
+    async def _remote_health(self) -> Dict[str, Any]:
+        import aiohttp
+
+        url = f"{self.remote}/health"
+        try:
+            async with aiohttp.ClientSession() as session:
+                async with session.get(url, timeout=aiohttp.ClientTimeout(total=15)) as resp:
+                    data = await resp.json(content_type=None)
+                    if resp.status != 200:
+                        return {
+                            "status": "down",
+                            "ready": False,
+                            "remote": self.remote,
+                            "error": f"HTTP {resp.status}: {data}",
+                        }
+                    data["remote"] = self.remote
+                    data.setdefault(
+                        "note",
+                        "LAN gateway → h3-ncnn-vulkan on the Vulkan GPU host",
+                    )
+                    return data
+        except Exception as exc:
+            return {
+                "status": "down",
+                "ready": False,
+                "remote": self.remote,
+                "error": str(exc),
+                "note": (
+                    "Start scripts/h3_ncnn_gateway.py on the B70 host "
+                    f"(expected {self.remote})"
+                ),
+            }
 
     def _base_cmd(
         self,
@@ -407,6 +453,78 @@ class H3NcnnVulkanClient:
             code="ffmpeg",
         )
 
+    async def _remote_generate(
+        self,
+        prompt: str,
+        *,
+        dest: Path,
+        image_path: Optional[str],
+        audio_path: Optional[str],
+        num_frames: int,
+        width: int,
+        height: int,
+        seed: int,
+        steps: Optional[int],
+        workflow: Optional[str],
+        rough_mode: Optional[int],
+    ) -> Path:
+        """POST multipart job to ``scripts/h3_ncnn_gateway.py`` on the GPU box."""
+        import aiohttp
+
+        form = aiohttp.FormData()
+        form.add_field("prompt", prompt)
+        form.add_field("frames", str(num_frames))
+        form.add_field("width", str(width))
+        form.add_field("height", str(height))
+        form.add_field("seed", str(seed))
+        form.add_field("steps", str(steps if steps is not None else self.steps))
+        form.add_field(
+            "rough_mode",
+            str(rough_mode if rough_mode is not None else self.rough_mode),
+        )
+        if workflow:
+            form.add_field("workflow", workflow)
+        if self.gpu is not None:
+            form.add_field("gpu", str(self.gpu))
+        if image_path and Path(image_path).is_file():
+            form.add_field(
+                "image",
+                Path(image_path).read_bytes(),
+                filename=Path(image_path).name,
+                content_type="application/octet-stream",
+            )
+        if audio_path and Path(audio_path).is_file():
+            form.add_field(
+                "audio",
+                Path(audio_path).read_bytes(),
+                filename=Path(audio_path).name,
+                content_type="application/octet-stream",
+            )
+
+        url = f"{self.remote}/v1/generate"
+        LOG.info("h3-ncnn remote POST %s (%dx%d f=%d)", url, width, height, num_frames)
+        timeout = aiohttp.ClientTimeout(total=self.timeout)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.post(url, data=form) as resp:
+                body = await resp.read()
+                if resp.status != 200:
+                    try:
+                        err = json.loads(body.decode("utf-8", "replace"))
+                        msg = err.get("error") or str(err)
+                    except Exception:
+                        msg = body[:800].decode("utf-8", "replace")
+                    raise H3NcnnError(
+                        f"gateway HTTP {resp.status}: {msg}", code="remote"
+                    )
+                ctype = (resp.headers.get("Content-Type") or "").lower()
+                suffix = ".webm" if "webm" in ctype else ".mp4"
+                raw = dest.with_suffix(suffix)
+                raw.parent.mkdir(parents=True, exist_ok=True)
+                raw.write_bytes(body)
+                if raw.stat().st_size == 0:
+                    raise H3NcnnError("gateway returned empty video", code="empty")
+                return raw
+
     async def generate_video(
         self,
         prompt: str,
@@ -432,7 +550,50 @@ class H3NcnnVulkanClient:
         - image only    → ``fl2va``
         - else          → ``t2va``
         Falls back to FL2VA/T2VA when Ref2VA weights are missing.
+
+        When ``H3_NCNN_REMOTE_URL`` is set, the job is posted to the LAN gateway
+        on the Vulkan host (``scripts/h3_ncnn_gateway.py``).
         """
+        frames = _h3_align_frames(num_frames)
+        frames = min(max(22, frames), _env_int("H3_NCNN_MAX_FRAMES", 345))
+        frames = _h3_align_frames(frames)
+        w = _snap32(width or self.width)
+        h = _snap32(height or self.height)
+        if seed is None:
+            seed = int(time.time()) % (2**31)
+
+        out_dir = OUTPUT_DIR / "h3_ncnn"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        final = Path(dest) if dest else out_dir / f"clip_{seed % 10000}.mp4"
+        final.parent.mkdir(parents=True, exist_ok=True)
+
+        if self.remote:
+            raw = await self._remote_generate(
+                prompt,
+                dest=final,
+                image_path=image_path,
+                audio_path=audio_path,
+                num_frames=frames,
+                width=w,
+                height=h,
+                seed=seed,
+                steps=steps,
+                workflow=workflow,
+                rough_mode=rough_mode,
+            )
+            mp4 = self._to_mp4(raw, final)
+            mux_src = remux_audio or audio_path
+            if mux_src and Path(mux_src).is_file():
+                muxed = mp4.with_name(mp4.stem + "_mux.mp4")
+                try:
+                    self._mux_audio(mp4, Path(mux_src), muxed)
+                    return str(muxed)
+                except Exception as exc:
+                    LOG.warning(
+                        "h3-ncnn remote remux failed (%s); keeping model audio", exc
+                    )
+            return str(mp4)
+
         models = probe_models(self.model_dir)
         has_image = bool(image_path and Path(image_path).is_file())
         has_audio = bool(audio_path and Path(audio_path).is_file())
@@ -466,20 +627,7 @@ class H3NcnnVulkanClient:
                     chosen,
                 )
 
-        frames = _h3_align_frames(num_frames)
-        # Binary supports ~22–345 frames per segment
-        frames = min(max(22, frames), _env_int("H3_NCNN_MAX_FRAMES", 345))
-        frames = _h3_align_frames(frames)
-        w = _snap32(width or self.width)
-        h = _snap32(height or self.height)
-        if seed is None:
-            seed = int(time.time()) % (2**31)
-
-        out_dir = OUTPUT_DIR / "h3_ncnn"
-        out_dir.mkdir(parents=True, exist_ok=True)
         raw = out_dir / f"clip_{int(time.time())}_{seed % 10000}.webm"
-        final = Path(dest) if dest else out_dir / f"clip_{seed % 10000}.mp4"
-        final.parent.mkdir(parents=True, exist_ok=True)
 
         tagged = prompt
         images: List[str] = []
@@ -584,9 +732,9 @@ async def health_probe() -> Dict[str, Any]:
             "status": "unconfigured",
             "ready": False,
             "note": (
-                "Set H3_NCNN_BINARY to the h3-ncnn-vulkan executable and "
-                "H3_NCNN_MODEL_DIR to models/h3 (nihui-szyl/h3-ncnn). "
-                "Any Vulkan GPU — no CUDA/Comfy required."
+                "Set H3_NCNN_REMOTE_URL=http://<b70-host>:8199 (run "
+                "scripts/h3_ncnn_gateway.py there) or H3_NCNN_BINARY + "
+                "H3_NCNN_MODEL_DIR locally. Models: nihui-szyl/h3-ncnn."
             ),
         }
     try:

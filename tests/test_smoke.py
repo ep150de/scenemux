@@ -254,3 +254,40 @@ def test_h3_ncnn_cmd_shape(tmp_path):
     assert "-t" in cmd and "ref2va" in cmd
     assert "-s" in cmd and "640,352" in cmd
     assert "--reference-audio" in cmd
+
+
+def test_h3_ncnn_remote_configured(monkeypatch):
+    from server import h3_ncnn
+
+    monkeypatch.delenv("H3_NCNN_BINARY", raising=False)
+    monkeypatch.delenv("H3_NCNN_VULKAN", raising=False)
+    monkeypatch.setenv("H3_NCNN_REMOTE_URL", "http://192.168.4.23:8199")
+    assert h3_ncnn.configured()
+    assert h3_ncnn.remote_url() == "http://192.168.4.23:8199"
+
+
+def test_h3_ncnn_gateway_multipart_roundtrip(tmp_path):
+    import importlib.util
+    from pathlib import Path
+
+    path = Path("scripts/h3_ncnn_gateway.py")
+    spec = importlib.util.spec_from_file_location("h3_ncnn_gateway", path)
+    mod = importlib.util.module_from_spec(spec)
+    assert spec and spec.loader
+    spec.loader.exec_module(mod)
+
+    boundary = "----scenemux"
+    body = (
+        f"--{boundary}\r\n"
+        'Content-Disposition: form-data; name="prompt"\r\n\r\n'
+        "hello clip\r\n"
+        f"--{boundary}\r\n"
+        'Content-Disposition: form-data; name="image"; filename="a.png"\r\n'
+        "Content-Type: image/png\r\n\r\n"
+    ).encode() + b"\x89PNG" + f"\r\n--{boundary}--\r\n".encode()
+    fields, files = mod._parse_multipart(
+        body, f"multipart/form-data; boundary={boundary}"
+    )
+    assert fields["prompt"] == "hello clip"
+    assert files["image"][0] == "a.png"
+    assert files["image"][1].startswith(b"\x89PNG")
