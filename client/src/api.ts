@@ -122,15 +122,15 @@ class VidMuseAPI {
     use_home_agent_stills?: boolean;
     pipeline_preset?: string;
     pipeline_director?: "cloud_llm" | "home_agent" | "hermes";
-    pipeline_stills?: "comfy" | "home_agent" | "fal";
-    pipeline_video?: "comfy_cloud" | "comfy_local" | "home_agent" | "fal";
+    pipeline_stills?: "comfy" | "home_agent" | "fal" | "ncnn_vulkan";
+    pipeline_video?: "comfy_cloud" | "comfy_local" | "home_agent" | "fal" | "ncnn_vulkan";
     video_model?:
       | "minimax-h3"
       | "ltx23"
       | "fasth3"
       | "hybrid_ltx"
       | "hybrid_fast";
-    still_model?: "auto" | "zimage" | "h3image";
+    still_model?: "auto" | "zimage" | "h3image" | "h3image_ncnn";
     hermes_url?: string;
     hermes_token?: string;
   }): Promise<any> {

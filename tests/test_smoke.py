@@ -191,3 +191,66 @@ def test_resolve_still_model_explicit_and_cloud():
     cloud = ComfyUIClient(backend="cloud")
     cloud.still_model = "auto"
     assert asyncio.run(cloud.resolve_still_model()) == "zimage"
+
+
+def test_ncnn_vulkan_pipeline_lanes():
+    from server.pipeline import (
+        VIDEO_CHOICES,
+        STILLS_CHOICES,
+        apply_preset,
+        needs_ncnn_vulkan,
+        normalize_still_model,
+    )
+
+    assert "ncnn_vulkan" in VIDEO_CHOICES
+    assert "ncnn_vulkan" in STILLS_CHOICES
+    preset = apply_preset("ncnn_vulkan")
+    assert preset and preset["pipeline_video"] == "ncnn_vulkan"
+    assert needs_ncnn_vulkan(preset)
+    assert normalize_still_model("h3image_ncnn") == "h3image_ncnn"
+    assert normalize_still_model("ncnn-vulkan") == "h3image_ncnn"
+
+
+def test_h3_ncnn_prompt_tagging_and_frame_align():
+    from server.h3_ncnn import H3NcnnVulkanClient, _h3_align_frames, probe_models
+
+    assert _h3_align_frames(100) % 17 == 5 or _h3_align_frames(100) == 5 + 17 * (
+        (_h3_align_frames(100) - 5) // 17
+    )
+    # 5 + 17k grid
+    n = _h3_align_frames(100)
+    assert (n - 5) % 17 == 0
+    tagged = H3NcnnVulkanClient._tag_ref2va_prompt(
+        "sings on stage", has_image=True, has_audio=True
+    )
+    assert "<Picture 1>" in tagged and "<Audio 1>" in tagged
+    # empty model dir → not ready
+    status = probe_models(None)
+    assert status["ready"] is False
+
+
+def test_h3_ncnn_cmd_shape(tmp_path):
+    from server.h3_ncnn import H3NcnnVulkanClient
+
+    fake = tmp_path / "h3-ncnn-vulkan"
+    fake.write_text("#!/bin/sh\n")
+    fake.chmod(0o755)
+    models = tmp_path / "models" / "h3"
+    models.mkdir(parents=True)
+    client = H3NcnnVulkanClient(binary=fake, model_dir=models, gpu=0)
+    out = tmp_path / "out.webm"
+    cmd = client._base_cmd(
+        workflow="ref2va",
+        prompt="hi",
+        output=out,
+        width=640,
+        height=352,
+        frames=56,
+        seed=1,
+        images=["a.png"],
+        reference_audio="a.wav",
+    )
+    assert cmd[0] == str(fake)
+    assert "-t" in cmd and "ref2va" in cmd
+    assert "-s" in cmd and "640,352" in cmd
+    assert "--reference-audio" in cmd

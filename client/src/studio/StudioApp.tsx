@@ -270,6 +270,14 @@ export function StudioApp({ serverHealth }: Props) {
       ltx23: local ? (vm ? Boolean(vm.ltx23?.ready) : null) : null,
       fal: falReady,
       h3image: h3ImageStatus ? Boolean(h3ImageStatus.ready) : null,
+      ncnn:
+        serverHealth?.services?.h3_ncnn == null
+          ? null
+          : Boolean(serverHealth.services.h3_ncnn.ready),
+      h3imageNcnn:
+        serverHealth?.services?.h3image_ncnn == null
+          ? null
+          : Boolean(serverHealth.services.h3image_ncnn.ready),
     };
   }, [serverHealth, pipelineVideo, h3ImageStatus]);
 
@@ -307,6 +315,10 @@ export function StudioApp({ serverHealth }: Props) {
     setPipelineDirector(preset.lanes.pipeline_director);
     setPipelineStills(preset.lanes.pipeline_stills);
     setPipelineVideo(preset.lanes.pipeline_video);
+    if (preset.lanes.pipeline_stills === "ncnn_vulkan") {
+      setStillModel("h3image_ncnn");
+      localStorage.setItem("scenemux-still-model", "h3image_ncnn");
+    }
     coerceFalDraftEngine(
       preset.lanes.pipeline_video,
       preset.lanes.video_model
@@ -1701,6 +1713,7 @@ export function StudioApp({ serverHealth }: Props) {
                         <option value="comfy">Comfy</option>
                         <option value="home_agent">Home Agent</option>
                         <option value="fal">FAL (draft)</option>
+                        <option value="ncnn_vulkan">Vulkan ncnn</option>
                       </select>
                     </label>
                     <label className="pipeline-lane">
@@ -1719,6 +1732,7 @@ export function StudioApp({ serverHealth }: Props) {
                         <option value="comfy_local">Playground / LAN Comfy</option>
                         <option value="home_agent">Home Agent</option>
                         <option value="fal">FAL (draft)</option>
+                        <option value="ncnn_vulkan">Vulkan ncnn (H3)</option>
                       </select>
                     </label>
                     <label className="pipeline-lane">
@@ -1775,6 +1789,23 @@ export function StudioApp({ serverHealth }: Props) {
                       {stillModel === "h3image" && engineHealth.h3image === false
                         ? ` — host missing: ${(h3ImageStatus?.missing || []).join(", ") || "weights"}. Falls back to Z-Image.`
                         : ""}
+                    </p>
+                  )}
+                  {(pipelineVideo === "ncnn_vulkan" ||
+                    pipelineStills === "ncnn_vulkan") && (
+                    <p className="identity-hint">
+                      Vulkan H3 uses the standalone{" "}
+                      <span className="font-mono">h3-ncnn-vulkan</span> binary
+                      {pipelineStills === "ncnn_vulkan"
+                        ? " (+ h3image-ncnn-vulkan for stills)"
+                        : ""}
+                      . Set H3_NCNN_BINARY / H3_NCNN_MODEL_DIR in .env — no Comfy
+                      required.{" "}
+                      {engineHealth.ncnn === false
+                        ? "Binary or models not detected yet."
+                        : engineHealth.ncnn
+                          ? "Ready."
+                          : ""}
                     </p>
                   )}
 
@@ -1848,6 +1879,26 @@ export function StudioApp({ serverHealth }: Props) {
                       {engineHealth.h3image == null
                         ? "—"
                         : engineHealth.h3image
+                          ? "ready"
+                          : "missing"}
+                    </span>
+                    <span
+                      className={`engine-chip ${
+                        engineHealth.ncnn === true
+                          ? "ok"
+                          : engineHealth.ncnn === false
+                            ? "bad"
+                            : ""
+                      }`}
+                      title={
+                        serverHealth?.services?.h3_ncnn?.note ||
+                        "Local h3-ncnn-vulkan (any Vulkan GPU)"
+                      }
+                    >
+                      H3 Vulkan{" "}
+                      {engineHealth.ncnn == null
+                        ? "—"
+                        : engineHealth.ncnn
                           ? "ready"
                           : "missing"}
                     </span>

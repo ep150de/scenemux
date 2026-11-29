@@ -26,6 +26,44 @@ Do **not** claim FastH3 or LTX equals Ref2VA lip-sync quality.
 
 Advanced mode exposes Director / Stills / Video host / Video engine, Comfy URL, Home Agent, Hermes, and engine health chips from `/api/health` → `services.comfyui.video_models` (and `image_models` for the stills model).
 
+## MiniMax-H3 ncnn Vulkan (local, any GPU)
+
+SceneMux can drive [nihui/h3-ncnn-vulkan](https://github.com/nihui/h3-ncnn-vulkan) as a **video host** (`pipeline_video=ncnn_vulkan`, UI preset **Vulkan H3**). This is a portable C++/ncnn binary with Vulkan acceleration — **no CUDA, PyTorch, Python, or ComfyUI** for inference. Weights stream from disk, so mid-VRAM cards (including Intel Arc Pro B70) can run FL2VA / Ref2VA / T2VA.
+
+Companion stills: [nihui/h3image-ncnn-vulkan](https://github.com/nihui/h3image-ncnn-vulkan) via `pipeline_stills=ncnn_vulkan` or stills model `h3image_ncnn`.
+
+### Install
+
+1. Download the latest release ZIP for your OS from [h3-ncnn-vulkan/releases](https://github.com/nihui/h3-ncnn-vulkan/releases) (and optionally [h3image-ncnn-vulkan/releases](https://github.com/nihui/h3image-ncnn-vulkan/releases)).
+2. Fetch models from Hugging Face (`nihui-szyl/h3-ncnn`, ~128 GB for T2VA; add Ref2VA/FL2VA packs as needed — full tree ~206 GB). Image stills: `nihui-szyl/h3-image-ncnn` (~94 GB).
+3. Point SceneMux at the binary and model dir:
+
+```bash
+# Video
+export H3_NCNN_BINARY=/path/to/h3-ncnn-vulkan
+export H3_NCNN_MODEL_DIR=/path/to/models/h3
+# Optional stills
+export H3IMAGE_NCNN_BINARY=/path/to/h3image-ncnn-vulkan
+export H3IMAGE_NCNN_MODEL_DIR=/path/to/models/h3image
+# Fast SSD for weight streaming (tens of GiB free)
+export H3_WEIGHT_TMPDIR=/fast/ssd/h3-tmp
+```
+
+### SceneMux defaults
+
+| Setting | Default | Notes |
+| --- | --- | --- |
+| Canvas | 832×480 | Multiples of 32; raise with `H3_NCNN_WIDTH` / `_HEIGHT` |
+| Steps (`-l`) | 17 | 16 DiT forwards; set `H3_NCNN_STEPS=50` for quality |
+| Rough mode | 0 | `H3_NCNN_ROUGH_MODE=1..3` for faster drafts |
+| Frames | H3 17k+5 grid | Capped at 345 / segment |
+| Workflow | Ref2VA for PERF | Falls back to FL2VA / T2VA if Ref2VA weights are missing |
+| Audio | Song slice remuxed | Model stereo is replaced with the SceneMux-aligned WAV |
+
+Health: `/api/health` → `services.h3_ncnn` / `services.h3image_ncnn` (`ready`, `workflows.ref2va`, `missing`).
+
+Your ComfyUI instance remains available for Cloud / Playground paths; Vulkan ncnn is an alternate local host for the same MiniMax-H3 family.
+
 ## FastH3 limits
 
 - ComfyUI **≥ 0.36**

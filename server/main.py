@@ -561,6 +561,24 @@ async def health():
     except Exception as exc:
         services["fal"] = {"status": "down", "ready": False, "error": str(exc)}
 
+    # Local Vulkan MiniMax-H3 (nihui/h3-ncnn-vulkan) + optional H3-Image stills
+    try:
+        from server.h3_ncnn import health_probe as h3_ncnn_health
+
+        services["h3_ncnn"] = await h3_ncnn_health()
+    except Exception as exc:
+        services["h3_ncnn"] = {"status": "down", "ready": False, "error": str(exc)}
+    try:
+        from server.h3image_ncnn import health_probe as h3image_ncnn_health
+
+        services["h3image_ncnn"] = await h3image_ncnn_health()
+    except Exception as exc:
+        services["h3image_ncnn"] = {
+            "status": "down",
+            "ready": False,
+            "error": str(exc),
+        }
+
     # Check disk space
     import shutil
     disk = shutil.disk_usage(str(OUTPUT_DIR))
@@ -903,7 +921,10 @@ async def configure_session(request: dict):
         needs_comfy_url,
         needs_fal_key,
         needs_home_agent,
+        needs_ncnn_vulkan,
         normalize_pipeline,
+        normalize_still_model,
+        normalize_video_model,
     )
 
     # Optional named preset (cloud / playground / hybrid_fast / fast_draft / …)
@@ -920,7 +941,6 @@ async def configure_session(request: dict):
         lanes["video_model"] = normalize_video_model(request.get("video_model"))
     session.update(lanes)
     session["video_model"] = lanes.get("video_model") or video_model
-    from server.pipeline import normalize_still_model
 
     session["still_model"] = normalize_still_model(
         request["still_model"]
@@ -933,8 +953,13 @@ async def configure_session(request: dict):
 
     comfy_backend = comfy_backend_for_video(lanes["pipeline_video"])
     # Stills via Comfy on a LAN box while video is cloud still needs a URL only for stills
-    if lanes["pipeline_video"] == "fal":
-        comfy_backend = "cloud"
+    if lanes["pipeline_video"] in ("fal", "ncnn_vulkan"):
+        # Keep a local label so health chips / URL fields stay useful for optional Comfy
+        comfy_backend = str(
+            request.get("comfy_backend") or session.get("comfy_backend") or "local"
+        ).strip().lower()
+        if comfy_backend not in ("local", "ai-playground", "cloud"):
+            comfy_backend = "local"
     elif lanes["pipeline_stills"] == "comfy" and lanes["pipeline_video"] == "comfy_cloud":
         comfy_backend = "cloud"
     elif lanes["pipeline_video"] == "comfy_local" or (
@@ -983,6 +1008,26 @@ async def configure_session(request: dict):
             raise HTTPException(
                 status_code=400,
                 detail="FAL selected but FAL_KEY is not set in .env",
+            )
+
+    if needs_ncnn_vulkan(lanes):
+        from server import h3_ncnn, h3image_ncnn
+
+        if lanes["pipeline_video"] == "ncnn_vulkan" and not h3_ncnn.configured():
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "ncnn_vulkan video host selected but h3-ncnn-vulkan was not found. "
+                    "Set H3_NCNN_BINARY (and H3_NCNN_MODEL_DIR) — see docs/ENGINES.md"
+                ),
+            )
+        if lanes["pipeline_stills"] == "ncnn_vulkan" and not h3image_ncnn.configured():
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "ncnn_vulkan stills selected but h3image-ncnn-vulkan was not found. "
+                    "Set H3IMAGE_NCNN_BINARY (and H3IMAGE_NCNN_MODEL_DIR)"
+                ),
             )
 
     if comfy_backend == "cloud" or lanes["pipeline_video"] == "fal":

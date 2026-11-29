@@ -1,19 +1,20 @@
 /** Studio pipeline lane presets and types. */
 
 export type PipelineDirector = "cloud_llm" | "home_agent" | "hermes";
-export type PipelineStills = "comfy" | "home_agent" | "fal";
+export type PipelineStills = "comfy" | "home_agent" | "fal" | "ncnn_vulkan";
 export type PipelineVideo =
   | "comfy_cloud"
   | "comfy_local"
   | "home_agent"
-  | "fal";
+  | "fal"
+  | "ncnn_vulkan";
 export type VideoModel =
   | "minimax-h3"
   | "ltx23"
   | "fasth3"
   | "hybrid_ltx"
   | "hybrid_fast";
-export type StillModel = "auto" | "zimage" | "h3image";
+export type StillModel = "auto" | "zimage" | "h3image" | "h3image_ncnn";
 export type PipelinePresetId =
   | "cloud"
   | "playground"
@@ -21,6 +22,7 @@ export type PipelinePresetId =
   | "hybrid"
   | "hybrid_fast"
   | "fast_draft"
+  | "ncnn_vulkan"
   | "custom";
 
 export type PipelineLanes = {
@@ -81,6 +83,11 @@ export const STILL_MODEL_OPTIONS: Array<{
     id: "zimage",
     label: "Z-Image Turbo",
     hint: "Fast 8-step stills; works on small GPUs and Comfy Cloud",
+  },
+  {
+    id: "h3image_ncnn",
+    label: "H3 Image (Vulkan)",
+    hint: "nihui/h3image-ncnn-vulkan — any Vulkan GPU, no Comfy",
   },
 ];
 
@@ -162,6 +169,18 @@ export const PIPELINE_PRESETS: Array<{
     },
   },
   {
+    id: "ncnn_vulkan",
+    label: "Vulkan H3",
+    hint: "Local h3-ncnn-vulkan — any Vulkan GPU, no Comfy/CUDA",
+    simple: true,
+    lanes: {
+      pipeline_director: "cloud_llm",
+      pipeline_stills: "ncnn_vulkan",
+      pipeline_video: "ncnn_vulkan",
+      video_model: "minimax-h3",
+    },
+  },
+  {
     id: "custom",
     label: "Custom",
     hint: "Pick each lane + engine",
@@ -182,7 +201,15 @@ export function needsComfyUrl(lanes: PipelineLanes): boolean {
     lanes.pipeline_video === "comfy_local" ||
     (lanes.pipeline_stills === "comfy" &&
       lanes.pipeline_video !== "comfy_cloud" &&
-      lanes.pipeline_video !== "fal")
+      lanes.pipeline_video !== "fal" &&
+      lanes.pipeline_video !== "ncnn_vulkan")
+  );
+}
+
+export function needsNcnnVulkan(lanes: PipelineLanes): boolean {
+  return (
+    lanes.pipeline_video === "ncnn_vulkan" ||
+    lanes.pipeline_stills === "ncnn_vulkan"
   );
 }
 

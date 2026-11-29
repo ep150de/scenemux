@@ -5,12 +5,13 @@ from __future__ import annotations
 from typing import Any, Dict, Optional
 
 DIRECTOR_CHOICES = ("cloud_llm", "home_agent", "hermes")
-STILLS_CHOICES = ("comfy", "home_agent", "fal")
-VIDEO_CHOICES = ("comfy_cloud", "comfy_local", "home_agent", "fal")
+STILLS_CHOICES = ("comfy", "home_agent", "fal", "ncnn_vulkan")
+VIDEO_CHOICES = ("comfy_cloud", "comfy_local", "home_agent", "fal", "ncnn_vulkan")
 # Which model renders storyboard/identity stills when the stills lane is Comfy.
 # ``auto`` picks MiniMax-H3-Image only when the local Comfy host has the weights,
 # the ``MiniMaxH3ImageConditioning`` node, and enough VRAM; otherwise Z-Image.
-STILL_MODEL_CHOICES = ("auto", "zimage", "h3image")
+# ``h3image_ncnn`` uses the standalone Vulkan binary (nihui/h3image-ncnn-vulkan).
+STILL_MODEL_CHOICES = ("auto", "zimage", "h3image", "h3image_ncnn")
 VIDEO_MODEL_CHOICES = (
     "minimax-h3",
     "ltx23",
@@ -55,6 +56,13 @@ PRESETS: Dict[str, Dict[str, str]] = {
         "pipeline_stills": "comfy",
         "pipeline_video": "comfy_local",
         "video_model": "fasth3",
+    },
+    # Local Vulkan MiniMax-H3 (nihui/h3-ncnn-vulkan) — any GPU, no Comfy/CUDA
+    "ncnn_vulkan": {
+        "pipeline_director": "cloud_llm",
+        "pipeline_stills": "ncnn_vulkan",
+        "pipeline_video": "ncnn_vulkan",
+        "video_model": "minimax-h3",
     },
 }
 
@@ -102,6 +110,10 @@ def normalize_still_model(raw: Any) -> str:
         "minimaxh3image": "h3image",
         "h3img": "h3image",
         "h3": "h3image",
+        "h3imagencnn": "h3image_ncnn",
+        "h3imagencnnvulkan": "h3image_ncnn",
+        "ncnn": "h3image_ncnn",
+        "ncnnvulkan": "h3image_ncnn",
     }
     return aliases.get(sm, "auto")
 
@@ -218,6 +230,8 @@ def comfy_backend_for_video(pipeline_video: str) -> str:
         return "cloud"
     if pipeline_video == "fal":
         return "cloud"  # FAL is separate; Comfy unused for video
+    if pipeline_video == "ncnn_vulkan":
+        return "local"  # ncnn binary; Comfy optional for stills only
     return "local"
 
 
@@ -235,6 +249,7 @@ def needs_comfy_url(lanes: Dict[str, str]) -> bool:
     if lanes.get("pipeline_stills") == "comfy" and lanes.get("pipeline_video") not in (
         "comfy_cloud",
         "fal",
+        "ncnn_vulkan",
     ):
         return True
     return False
@@ -244,6 +259,13 @@ def needs_fal_key(lanes: Dict[str, str]) -> bool:
     return (
         lanes.get("pipeline_video") == "fal"
         or lanes.get("pipeline_stills") == "fal"
+    )
+
+
+def needs_ncnn_vulkan(lanes: Dict[str, str]) -> bool:
+    return (
+        lanes.get("pipeline_video") == "ncnn_vulkan"
+        or lanes.get("pipeline_stills") == "ncnn_vulkan"
     )
 
 
@@ -257,4 +279,6 @@ def engine_label(engine: str) -> str:
         "minimax-h3": "MiniMax H3 Ref2VA",
         "ltx23": "LTX-2.3 IA2V",
         "fasth3": "FastH3 8-step",
+        "h3-ncnn": "H3 ncnn Vulkan",
+        "ncnn_vulkan": "H3 ncnn Vulkan",
     }.get(engine, engine)

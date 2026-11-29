@@ -80,6 +80,7 @@ The TUI wizard picks local vs cloud, collects API keys, checks dependencies, and
 
 - **LLM** — Cloud Ollama / OpenCode, or Home Agent / Hermes as director  
 - **ComfyUI / Comfy Cloud** — Storyboard stills (Z-Image Turbo, or [MiniMax-H3-Image](docs/ENGINES.md#minimax-h3-image-storyboard-stills) on high-VRAM local hosts) + H3 / FastH3 / LTX video  
+- **H3 ncnn Vulkan** — Local [h3-ncnn-vulkan](https://github.com/nihui/h3-ncnn-vulkan) host for MiniMax-H3 on any Vulkan GPU (no CUDA/Comfy); see [ENGINES](docs/ENGINES.md#minimax-h3-ncnn-vulkan-local-any-gpu)  
 - **Hermes Director** — Plan → stills → per-scene render → assemble  
 - **FFmpeg** — Scene concat + master MP3 mux  
 - **Optional FAL** — Prepaid/trial draft stills/clips only (not Hybrid Fast H3)  

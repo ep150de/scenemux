@@ -125,6 +125,44 @@ class HermesDirector:
         self.comfyui.still_model = self.still_model
         self.comfyui.prompt_expander = self._expand_still_prompt
 
+    async def _generate_still_via_h3image_ncnn(
+        self,
+        prompt: str,
+        *,
+        width: int,
+        height: int,
+        seed: Optional[int] = None,
+        reference_image_paths: Optional[List[str]] = None,
+        dest: Optional[Path] = None,
+    ) -> Optional[str]:
+        """Storyboard/identity still via nihui/h3image-ncnn-vulkan."""
+        from server.h3image_ncnn import H3ImageNcnnError, H3ImageNcnnVulkanClient
+
+        text = prompt
+        try:
+            text = await self._expand_still_prompt(prompt)
+        except Exception:
+            pass
+        try:
+            client = H3ImageNcnnVulkanClient()
+            return await client.generate_image(
+                text,
+                dest=dest,
+                width=width,
+                height=height,
+                seed=seed,
+                reference_image_paths=reference_image_paths,
+            )
+        except H3ImageNcnnError as exc:
+            raise RuntimeError(str(exc)) from exc
+
+    def _use_h3image_ncnn_stills(self) -> bool:
+        if self.pipeline_stills == "ncnn_vulkan":
+            return True
+        if self.still_model == "h3image_ncnn":
+            return True
+        return False
+
     async def _expand_still_prompt(self, prompt: str) -> str:
         """Rewrite a tag-style still prompt into the detailed English caption
         MiniMax-H3-Image was trained on (it has no negative prompt, so avoidances
@@ -1019,6 +1057,20 @@ Respond with ONLY this JSON:
                     dest=fal_dest,
                     width=768,
                     height=1024,
+                )
+            elif self._use_h3image_ncnn_stills():
+                self._emit_progress(
+                    self.PHASE_REFERENCES,
+                    40,
+                    "Identity sheet via H3-Image ncnn Vulkan…",
+                )
+                img_path = await self._generate_still_via_h3image_ncnn(
+                    prompt,
+                    width=768,
+                    height=1024,
+                    seed=self._video_seed_base,
+                    reference_image_paths=refs[:2] or None,
+                    dest=sheet_dir / "ncnn_identity.png",
                 )
             else:
                 img_path = await self.comfyui.generate_image_turbo(
@@ -2297,6 +2349,15 @@ Respond with ONLY this JSON:
                         width=768,
                         height=448,
                     )
+                elif self._use_h3image_ncnn_stills():
+                    img_path = await self._generate_still_via_h3image_ncnn(
+                        prompt,
+                        width=768,
+                        height=448,
+                        seed=seed_base + idx * 3,
+                        reference_image_paths=use_refs,
+                        dest=board_dir / "ncnn_raw" / f"still_{idx:02d}.png",
+                    )
                 else:
                     img_path = await self.comfyui.generate_image_turbo(
                         prompt=prompt,
@@ -2327,6 +2388,8 @@ Respond with ONLY this JSON:
                     scene["still_source"] = "home_agent"
                 elif self.pipeline_stills == "fal":
                     scene["still_source"] = "fal"
+                elif self._use_h3image_ncnn_stills():
+                    scene["still_source"] = "ncnn_vulkan"
                 else:
                     scene["still_source"] = self.comfy_backend
             else:
@@ -2438,7 +2501,12 @@ Respond with ONLY this JSON:
             override=scene.get("video_engine") or scene.get("engine_override"),
         )
         use_fal_host = self.pipeline_video == "fal"
-        progress_engine = "FAL draft" if use_fal_host else engine_label(engine)
+        use_ncnn = self.pipeline_video == "ncnn_vulkan"
+        progress_engine = (
+            "FAL draft"
+            if use_fal_host
+            else ("H3 ncnn Vulkan" if use_ncnn else engine_label(engine))
+        )
         self._emit_progress(
             self.PHASE_VIDEO,
             int(10 + (scene_index / max(1, len(scenes))) * 80),
@@ -2448,7 +2516,14 @@ Respond with ONLY this JSON:
 
         # Align frames to the selected engine, then slice audio to match.
         gen_secs = min(14.5, max(3.0, float(scene.get("duration") or 8.0)))
-        if engine == "ltx23":
+        if use_ncnn:
+            fps = float(os.getenv("H3_NCNN_FPS", os.getenv("COMFY_H3_FPS", "24")))
+            frames = _h3_align_frames(max(22, int(round(gen_secs * fps))))
+            frames = min(frames, int(os.getenv("H3_NCNN_MAX_FRAMES", "345")))
+            frames = _h3_align_frames(frames)
+            width = int(os.getenv("H3_NCNN_WIDTH", "832"))
+            height = int(os.getenv("H3_NCNN_HEIGHT", "480"))
+        elif engine == "ltx23":
             from server.image_generator import _ltx_align_frames
 
             fps = float(os.getenv("COMFY_LTX_FPS", "24"))
@@ -2521,7 +2596,19 @@ Respond with ONLY this JSON:
         )
         use_fal = use_fal_host
 
-        if use_fal:
+        if use_ncnn:
+            video_path = await self._render_via_h3_ncnn(
+                prompt=prompt,
+                audio_path=str(audio_slice),
+                image_path=still,
+                num_frames=frames,
+                seed=seed,
+                width=width,
+                height=height,
+                scene_index=scene_index,
+                scene_type=stype,
+            )
+        elif use_fal:
             video_path = await self._render_via_fal(
                 prompt=prompt,
                 audio_path=str(audio_slice),
@@ -2600,15 +2687,21 @@ Respond with ONLY this JSON:
         scene["video_url"] = f"/api/session/{session_id}/asset/video/{dest.name}"
         scene["audio_aligned_secs"] = round(aligned_secs, 3)
         scene["rendered_at"] = time.time()
-        scene["video_engine"] = "fal" if use_fal else engine
+        scene["video_engine"] = (
+            "ncnn_vulkan" if use_ncnn else ("fal" if use_fal else engine)
+        )
         scene["video_model"] = self.video_model
         scene["video_source"] = (
-            "fal"
-            if use_fal
+            "ncnn_vulkan"
+            if use_ncnn
             else (
-                "home_agent"
-                if use_ha_h3
-                else self.comfy_backend
+                "fal"
+                if use_fal
+                else (
+                    "home_agent"
+                    if use_ha_h3
+                    else self.comfy_backend
+                )
             )
         )
         plan_path = self.output_dir / "timeline_plan.json"
@@ -2693,6 +2786,49 @@ Respond with ONLY this JSON:
             (result.get("reply_text") or "")[:240],
         )
         return None
+
+    async def _render_via_h3_ncnn(
+        self,
+        *,
+        prompt: str,
+        audio_path: str,
+        image_path: Optional[str],
+        num_frames: int,
+        seed: int,
+        width: int,
+        height: int,
+        scene_index: int,
+        scene_type: str = "",
+    ) -> Optional[str]:
+        """Render one scene with nihui/h3-ncnn-vulkan (local Vulkan GPU)."""
+        from server.h3_ncnn import H3NcnnError, H3NcnnVulkanClient
+
+        out_dir = self.output_dir / "videos" / "ncnn_raw"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        dest = out_dir / f"ncnn_{scene_index:02d}.mp4"
+        # PERF scenes prefer Ref2VA (image + audio); B-roll uses FL2VA when possible
+        workflow = None
+        st = str(scene_type or "").upper()
+        if st.startswith("PERF") and image_path and audio_path:
+            workflow = "ref2va"
+        elif image_path:
+            workflow = "fl2va"
+        try:
+            client = H3NcnnVulkanClient()
+            return await client.generate_video(
+                prompt=prompt,
+                dest=dest,
+                image_path=image_path,
+                audio_path=audio_path,
+                num_frames=num_frames,
+                width=width,
+                height=height,
+                seed=seed,
+                workflow=workflow,
+                remux_audio=audio_path,
+            )
+        except H3NcnnError as exc:
+            raise RuntimeError(str(exc)) from exc
 
     async def _render_via_fal(
         self,
